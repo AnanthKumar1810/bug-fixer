@@ -1,5 +1,11 @@
 # Bug Fixer (PS-05 Automated Software Repair)
 
+## Review the project
+
+**Inspect a recorded repair in judge demo mode.** Follow the console setup below and compare the baseline, failed candidate or regression state, and verified candidate against their evidence. The judge demo uses recorded artifacts.
+
+[Demo guide](DEMO.md) · [Submission notes](SUBMISSION.md) · [Verification tests](tests/)
+
 **Bug Fixer** is an auditable, automated software repair system that executes a strict GitHub issue-to-draft-PR workflow. Built with Python 3.13, pytest, Docker isolation (`bugfixer-validator:py313`), SQLite audit logging, and local Ollama (`qwen2.5-coder:7b`).
 
 ---
