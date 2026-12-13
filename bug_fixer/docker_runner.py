@@ -314,7 +314,13 @@ def validate_workspace(
         targets = selected_tests or ["."]
         if runner == "docker":
             with tempfile.TemporaryDirectory() as temp_dir:
-                reports_dir = Path(temp_dir)
+                # The private host directory stays mode 0700. Only the empty
+                # output file is mounted, so UID 65534 can write JUnit without
+                # gaining write access to the host directory or source tree.
+                report = Path(temp_dir) / "junit.xml"
+                report.touch()
+                if os.name == "posix":
+                    report.chmod(0o622)
                 paths = ["/workspace/" + p if p != "." and not p.startswith("/") else p for p in targets]
                 pytest_cmd = [
                     "-m", "pytest", "-q", "-p", "no:cacheprovider", "--basetemp=/tmp/pytest",
@@ -322,11 +328,11 @@ def validate_workspace(
                 ]
                 # Notice: bind mount for /reports is default read-write (no invalid ,rw flag)
                 command, container = build_docker_cmd(
-                    root, pytest_cmd, extra_mounts=[f"type=bind,source={reports_dir},target=/reports"], image=image
+                    root, pytest_cmd, extra_mounts=[f"type=bind,source={report},target=/reports/junit.xml"], image=image
                 )
                 test_check = execute_validation_process("pytest", command, root, timeout_seconds, container_name=container, is_docker=True)
                 checks.append(test_check)
-                test_cases.extend(parse_junit_xml(reports_dir / "junit.xml"))
+                test_cases.extend(parse_junit_xml(report))
         else:
             with tempfile.NamedTemporaryFile(suffix=".xml", delete=False) as tf:
                 temp_junit_path = Path(tf.name)
