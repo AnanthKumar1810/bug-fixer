@@ -13,8 +13,42 @@ from bug_fixer.models import RunRecord, RunState
 
 
 @pytest.fixture
-def client() -> TestClient:
-    return TestClient(app)
+def client(tmp_path, monkeypatch):
+    """Isolate console state; never require a developer's private run database."""
+    from bug_fixer import api
+    from bug_fixer.db import EvidenceStore
+    from copy import copy
+
+    local = copy(settings)
+    object.__setattr__(local, "data_dir", tmp_path)
+    isolated = EvidenceStore(tmp_path / "test.db", tmp_path / "artifacts")
+    monkeypatch.setattr(api, "settings", local)
+    monkeypatch.setattr(api, "store", isolated)
+    monkeypatch.setattr(api, "_HEALTH_CACHE", {})
+    monkeypatch.setattr(api, "_HEALTH_CACHE_TIME", 0.0)
+    for run_id, stage in [("run_5cdd92182ddc", RunState.VERIFIED),
+                          ("run_29614918c993", RunState.REPAIR_FAILED)]:
+        isolated.save_run(RunRecord(
+            run_id=run_id, issue_url="https://github.com/example/repo/issues/1",
+            issue_number=1, issue_title="Fixture", repo_owner="example", repo_name="repo",
+            base_sha="a"*40, stage=stage, status=stage.value,
+            reproducer_nodeid="tests/test_project4.py::test_ap002_immutable_tuple_default",
+            reproducer_hash="b"*64, retry_budget=2, attempts_used=1, provenance="fixture",
+            verified_tree_id="653243cff3bd17706e13a8a718e082db4146427b" if stage == RunState.VERIFIED else None,
+            created_at="2026-01-01T00:00:00Z", updated_at="2026-01-01T00:01:00Z",
+        ))
+        isolated.record_event(run_id, "reproduced", "test", data={"exit_code": 1})
+    folder = tmp_path / "artifacts" / "run_5cdd92182ddc"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "candidate.patch").write_text(
+        "diff --git a/patterns.py b/patterns.py\n--- a/patterns.py\n+++ b/patterns.py\n"
+        "@@ -1 +1 @@\n-flag = True\n+flag = False\n"
+    )
+    pilots = tmp_path / "repo-pilot" / "evaluation_set2"
+    pilots.mkdir(parents=True)
+    (pilots / "results.json").write_text('[{"fixture":1},{"fixture":2}]')
+    with TestClient(app) as http:
+        yield http
 
 
 def test_health_endpoint_success(client: TestClient) -> None:
@@ -34,11 +68,11 @@ def test_health_endpoint_success(client: TestClient) -> None:
 
 def test_health_partial_failure_handling(client: TestClient) -> None:
     """Ensure partial service failure degrades overall status without raising 500 error."""
-    with patch("subprocess.run") as mock_subproc, patch("httpx.Client.get") as mock_get:
+    with patch("subprocess.run") as mock_subproc, patch("bug_fixer.api.httpx.Client") as mock_client:
         # Mock Docker failing with an error
         mock_subproc.return_value = MagicMock(returncode=1, stderr="Docker daemon unavailable", stdout="")
         # Mock Ollama returning 500
-        mock_get.return_value = MagicMock(status_code=500)
+        mock_client.return_value.__enter__.return_value.get.return_value = MagicMock(status_code=500)
 
         resp = client.get("/api/health?refresh=true")
         assert resp.status_code == 200
@@ -92,7 +126,8 @@ def test_runs_list_legacy_record_handling(client: TestClient) -> None:
         created_at="2026-01-01T00:00:00Z",
         updated_at="2026-01-01T00:01:00Z",
     )
-    store.save_run(legacy_run)
+    from bug_fixer import api
+    api.store.save_run(legacy_run)
 
     resp = client.get("/api/runs?search=run_legacy_test_001")
     assert resp.status_code == 200
