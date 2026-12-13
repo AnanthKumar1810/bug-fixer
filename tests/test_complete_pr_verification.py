@@ -1,6 +1,7 @@
 """Automated tests for Three-State Complete PR Docker Verification and Negative Controls."""
 
 import hashlib
+import subprocess
 import json
 import shutil
 import tempfile
@@ -14,13 +15,49 @@ from bug_fixer.verification import verify_complete_pr_package
 
 
 @pytest.fixture
-def canonical_release_dir() -> Path:
-    return Path(r"C:\Users\Siddhu\OneDrive\Desktop\bug fixer\.bug-fixer-data\release_artifacts\ml-code-review-assistant-ap002")
+def upstream_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "upstream"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=repo, check=True)
+    (repo / "tests").mkdir()
+    (repo / "tests/test_project4.py").write_text("def test_original(): assert True\n")
+    (repo / "patterns.py").write_text("flag_tuple = True\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "commit", "-qm", "fixture"], cwd=repo, check=True)
+    return repo
 
 
 @pytest.fixture
-def upstream_repo() -> Path:
-    return Path(r"C:\Users\Siddhu\OneDrive\Desktop\bug fixer\.bug-fixer-data\demo_repo\ml-code-review-assistant")
+def canonical_release_dir(tmp_path: Path, upstream_repo: Path) -> Path:
+    """Generate real, applicable patches without relying on a developer's checkout."""
+    release = tmp_path / "release"
+    release.mkdir()
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=upstream_repo)
+
+    base = git("rev-parse", "HEAD").decode().strip()
+    test = upstream_repo / "tests/test_project4.py"
+    signature = "AP002 incorrectly flagged immutable tuple default"
+    with test.open("a") as out:
+        out.write("def test_ap002_immutable_tuple_default():\n"
+                  "    from patterns import flag_tuple\n"
+                  f"    assert not flag_tuple, '{signature}'\n")
+    regression = git("diff", "--", "tests/test_project4.py")
+    (upstream_repo / "patterns.py").write_text("flag_tuple = False\n")
+    complete = git("diff")
+    git("add", ".")
+    tree = git("write-tree").decode().strip()
+    git("restore", "--source=HEAD", "--staged", "--worktree", ".")
+    (release / "complete.patch").write_bytes(complete)
+    (release / "regression_test.patch").write_bytes(regression)
+    (release / "manifest.json").write_text(json.dumps({
+        "base_sha": base, "candidate_tree_id": tree,
+        "expected_failure_signature": signature,
+        "files": {"complete.patch": {"sha256": hashlib.sha256(complete).hexdigest()}},
+    }))
+    return release
 
 
 def test_corrupted_patch_hash_rejected(canonical_release_dir, upstream_repo):
