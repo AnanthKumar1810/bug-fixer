@@ -9,6 +9,7 @@ description = "Auditable GitHub issue-to-draft-PR automated software repair syst
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [
+    "fastapi>=0.111,<1",
     "pydantic>=2.7",
     "httpx>=0.27",
     "python-dotenv>=1.0",

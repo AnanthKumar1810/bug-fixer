@@ -33,6 +33,9 @@ jobs:
         pip install -e .
         pip install pytest anyio asyncio httpx
 
+    - name: Build the image used by the live E2E test
+      run: docker build -t bugfixer-validator:py313 validator/
+
     - name: Run unit test suite
       run: |
         pytest tests/ -v -m "not docker"
